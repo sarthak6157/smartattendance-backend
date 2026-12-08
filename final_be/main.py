@@ -91,7 +91,7 @@ app.add_middleware(
 
 # ── Routers ───────────────────────────────────────────────────────────────────
 from routers import (auth, users, sessions, attendance,
-                     courses, settings as settings_router, timetable, notifications, leave)
+                     courses, settings as settings_router, timetable, notifications)
 
 app.include_router(auth.router,            prefix="/api/auth",          tags=["Auth"])
 app.include_router(users.router,           prefix="/api/users",         tags=["Users"])
@@ -101,7 +101,6 @@ app.include_router(courses.router,         prefix="/api/courses",       tags=["C
 app.include_router(settings_router.router, prefix="/api/settings",      tags=["Settings"])
 app.include_router(timetable.router,       prefix="/api/timetable",     tags=["Timetable"])
 app.include_router(notifications.router,   prefix="/api/notifications", tags=["Notifications"])
-app.include_router(leave.router,           prefix="/api/leave",         tags=["Leave"])
 
 
 # ── Startup — create tables + seed ────────────────────────────────────────────

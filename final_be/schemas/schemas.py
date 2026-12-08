@@ -142,7 +142,6 @@ class AttendanceMarkQR(BaseModel):
     # New: a client-generated, localStorage-persisted random id (NOT a
     # hardware fingerprint — just enough to notice "the same browser just
     # marked five different students in one class").
-    device_id: Optional[str] = None
 
 class AttendanceMarkManual(BaseModel):
     session_id: int
@@ -191,19 +190,6 @@ class QRLiveOut(BaseModel):
     rotates_every: int       # seconds
     seconds_remaining: int
 
-class AttendanceFlagOut(BaseModel):
-    id: int
-    session_id: int
-    student_id: Optional[str]
-    reason: str
-    severity: str
-    resolved: bool
-    created_at: datetime
-    model_config = {"from_attributes": True}
-
-class FlagResolveRequest(BaseModel):
-    resolved: bool = True
-
 class DefaulterOut(BaseModel):
     student_id: str
     full_name: str
@@ -213,49 +199,3 @@ class DefaulterOut(BaseModel):
     total: int
     percent: float
     model_config = {"from_attributes": True}
-
-class LeaveCreate(BaseModel):
-    from_date: datetime
-    to_date: datetime
-    leave_type: str = "leave"  # OD removed — "leave" is the only type now
-    reason: str
-
-class LeaveReview(BaseModel):
-    status: str  # "approved" | "rejected"
-    review_note: Optional[str] = None
-
-class LeaveOut(BaseModel):
-    id: int
-    student_id: Optional[str] = None
-    faculty_id: Optional[str] = None
-    from_date: datetime
-    to_date: datetime
-    leave_type: str
-    reason: str
-    status: str
-    reviewed_by: Optional[str]
-    review_note: Optional[str]
-    created_at: datetime
-    model_config = {"from_attributes": True}
-
-class LeaveListOut(BaseModel):
-    total: int
-    requests: List[LeaveOut]
-
-class AssignSubstituteRequest(BaseModel):
-    timetable_slot_id: int
-    class_date: datetime
-    substitute_faculty_id: str
-
-class SubstituteAssignmentOut(BaseModel):
-    id: int
-    leave_request_id: int
-    timetable_slot_id: int
-    class_date: datetime
-    original_faculty_id: str
-    substitute_faculty_id: str
-    course_id: Optional[str] = None
-    created_at: datetime
-    model_config = {"from_attributes": True}
-
-# Timetable schemas already handled inside timetable.py router directly

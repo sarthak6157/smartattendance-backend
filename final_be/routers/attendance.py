@@ -9,12 +9,12 @@ from sqlalchemy.exc import IntegrityError
 from core.security import (get_current_user, require_roles, verify_qr_payload,
                             build_qr_payload, face_descriptor_matches)
 from db.database import get_db
-from models.models import (AttendanceAuditLog, AttendanceFlag, AttendanceMethod,
-                            AttendanceRecord, AttendanceStatus, DeviceCheckin,
-                            LeaveRequest, Session, SessionStatus, SystemSettings,
+from models.models import (AttendanceAuditLog, AttendanceMethod,
+                            AttendanceRecord, AttendanceStatus,
+                            Session, SessionStatus, SystemSettings,
                             Student, UserRole)
-from schemas.schemas import (AttendanceFlagOut, AttendanceListOut, AttendanceMarkManual,
-                              AttendanceMarkQR, AttendanceOut, DefaulterOut, FlagResolveRequest)
+from schemas.schemas import (AttendanceListOut, AttendanceMarkManual,
+                              AttendanceMarkQR, AttendanceOut, DefaulterOut)
 
 router = APIRouter()
 
@@ -46,58 +46,6 @@ def check_edit_window(session: Session, db: DBSession):
                 status_code=403,
                 detail=f"Edit window closed. Attendance can only be edited up to {window} minutes after session ends."
             )
-
-
-def _flag(db, session_id, student_id, reason, severity="warning"):
-    db.add(AttendanceFlag(session_id=session_id, student_id=student_id, reason=reason, severity=severity))
-
-
-def _check_proxy_signals(db: DBSession, session: Session, student_id: str, device_id: Optional[str],
-                          lat: Optional[str], lng: Optional[str]):
-    """NEW FEATURE: lightweight proxy-attendance heuristics. Never blocks
-    the check-in — these raise a review flag for faculty/admin, since any
-    single signal (shared wifi, a borrowed phone) can be innocent. Two
-    checks:
-      1. Same device_id marking multiple DIFFERENT students in the same
-         session within a short window — the classic "pass the phone
-         around" pattern.
-      2. The same student checking in from two GPS points far enough
-         apart that they couldn't plausibly have moved between them,
-         across recent sessions today — a spoofed/replayed location.
-    """
-    now = datetime.utcnow()
-    if device_id:
-        recent = db.query(DeviceCheckin).filter(
-            DeviceCheckin.session_id == session.id,
-            DeviceCheckin.device_id == device_id,
-            DeviceCheckin.created_at >= now - timedelta(minutes=10),
-        ).all()
-        other_students = {c.student_id for c in recent if c.student_id != student_id}
-        if other_students:
-            _flag(db, session.id, student_id,
-                  f"Same device used to check in for {len(other_students)} other student(s) in this session within 10 minutes.",
-                  severity="high")
-    if lat and lng:
-        try:
-            flat, flng = float(lat), float(lng)
-            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            prior = db.query(DeviceCheckin).filter(
-                DeviceCheckin.student_id == student_id,
-                DeviceCheckin.created_at >= today_start,
-                DeviceCheckin.created_at < now,
-            ).order_by(DeviceCheckin.created_at.desc()).first()
-            if prior and prior.lat and prior.lng:
-                dist = haversine(prior.lat, prior.lng, flat, flng)
-                minutes = max((now - prior.created_at).total_seconds() / 60, 0.1)
-                # ~200 km/h is already generous for "how fast could a
-                # person plausibly travel between two check-ins"
-                if dist > 1000 and (dist / 1000) / (minutes / 60) > 200:
-                    _flag(db, session.id, student_id,
-                          f"Checked in {int(dist)}m from a location checked in {int(minutes)} min ago — implausible travel speed.",
-                          severity="high")
-        except (ValueError, TypeError):
-            pass
-    db.add(DeviceCheckin(session_id=session.id, student_id=student_id, device_id=device_id, lat=lat, lng=lng))
 
 
 @router.post("/qr-gps-face", response_model=AttendanceOut, status_code=201)
@@ -203,12 +151,6 @@ def mark_full_flow(
     ).first()
     if existing:
         raise HTTPException(status_code=409, detail="Attendance already marked.")
-
-    # NEW FEATURE: proxy-detection heuristics — logs this check-in and
-    # raises a review flag for faculty/admin if something looks off. Never
-    # blocks the student; see _check_proxy_signals() docstring.
-    _check_proxy_signals(db, session, current_user.inst_id, payload.device_id,
-                          payload.student_lat, payload.student_lng)
 
     att_status = AttendanceStatus.present
     if session.started_at:
@@ -883,11 +825,9 @@ def defaulters(
         q = q.filter(_f.upper(Student.section) == course.section.strip().upper())
     students = q.all()
 
-    excused = _excused_dates_by_student(db, [s.inst_id for s in students])
-
     out = []
     for stu in students:
-        applicable = [s for s in sessions if s.scheduled_at.date() not in excused.get(stu.inst_id, set())]
+        applicable = list(sessions)
         if not applicable:
             continue
         applicable_ids = {s.id for s in applicable}
@@ -905,62 +845,6 @@ def defaulters(
             ))
     out.sort(key=lambda d: d.percent)
     return out
-
-
-def _excused_dates_by_student(db: DBSession, student_ids: list) -> dict:
-    """Approved leave/OD requests, expanded to a set of excused calendar
-    dates per student — used to exclude covered sessions from the
-    attendance-percentage denominator so a documented absence doesn't
-    unfairly tank someone's percentage."""
-    if not student_ids:
-        return {}
-    approved = db.query(LeaveRequest).filter(
-        LeaveRequest.student_id.in_(student_ids),
-        LeaveRequest.status == "approved",
-    ).all()
-    result = {}
-    for lr in approved:
-        d = lr.from_date.date()
-        end = lr.to_date.date()
-        days = set()
-        while d <= end:
-            days.add(d)
-            d += timedelta(days=1)
-        result.setdefault(lr.student_id, set()).update(days)
-    return result
-
-
-# ── NEW: proxy-detection flag review ─────────────────────────────────────
-@router.get("/flags", response_model=list[AttendanceFlagOut])
-def list_flags(
-    session_id: Optional[int] = None,
-    resolved: Optional[bool] = None,
-    skip: int = 0, limit: int = 100,
-    _ = Depends(require_roles(UserRole.faculty, UserRole.admin)),
-    db: DBSession = Depends(get_db),
-):
-    q = db.query(AttendanceFlag)
-    if session_id is not None:
-        q = q.filter(AttendanceFlag.session_id == session_id)
-    if resolved is not None:
-        q = q.filter(AttendanceFlag.resolved == resolved)
-    return q.order_by(AttendanceFlag.created_at.desc()).offset(skip).limit(limit).all()
-
-
-@router.patch("/flags/{flag_id}", response_model=AttendanceFlagOut)
-def resolve_flag(
-    flag_id: int,
-    payload: FlagResolveRequest,
-    current_user = Depends(require_roles(UserRole.faculty, UserRole.admin)),
-    db: DBSession = Depends(get_db),
-):
-    flag = db.query(AttendanceFlag).filter(AttendanceFlag.id == flag_id).first()
-    if not flag:
-        raise HTTPException(status_code=404, detail="Flag not found.")
-    flag.resolved = payload.resolved
-    flag.resolved_by = current_user.inst_id
-    db.commit(); db.refresh(flag)
-    return flag
 
 
 # ── NEW: monthly attendance report (xlsx) ────────────────────────────────

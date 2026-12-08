@@ -136,26 +136,6 @@ def test_manual_mark_writes_audit_log(client, student_headers, faculty_headers, 
     assert any(e["student_id"] == "STU100" and e["action"] == "create" for e in entries)
 
 
-def test_proxy_flag_raised_for_shared_device(client, faculty_headers, admin_headers):
-    client.patch("/api/settings", json={"face_required": False}, headers=admin_headers)
-    for i, inst_id in enumerate(["MULTI1", "MULTI2"]):
-        client.post("/api/users", json={
-            "full_name": f"Student {i}", "inst_id": inst_id, "email": f"{inst_id.lower()}@tmu.ac.in",
-            "password": "Pass@1234", "role": "student", "branch": "CSE", "section": "A",
-        }, headers=admin_headers)
-
-    session = _make_active_session(client, faculty_headers, admin_headers)
-    live = client.get(f"/api/sessions/{session['id']}/qr-live", headers=faculty_headers).json()
-    for inst_id in ["MULTI1", "MULTI2"]:
-        h = client.post("/api/auth/login", json={"credential": inst_id, "password": "Pass@1234", "role": "student"})
-        h = {"Authorization": f"Bearer {h.json()['access_token']}"}
-        client.post("/api/attendance/qr-gps-face", json={"qr_token": live["qr_payload"], "device_id": "same-device"}, headers=h)
-
-    r = client.get("/api/attendance/flags", headers=faculty_headers)
-    flags = r.json()
-    assert any("device" in f["reason"].lower() for f in flags)
-
-
 def test_defaulters_endpoint_scoped_correctly(client, student_headers, faculty_headers, admin_headers):
     """Regression test for the numerator/denominator scoping bug found
     during audit — defaulters must only count sessions for THIS course."""
@@ -163,16 +143,3 @@ def test_defaulters_endpoint_scoped_correctly(client, student_headers, faculty_h
     client.post("/api/sessions/extra", json={"course_id": "CS301", "title": "s2"}, headers=faculty_headers)
     r = client.get("/api/attendance/defaulters?course_id=CS301", headers=faculty_headers)
     assert r.status_code == 200  # no closed sessions yet, so no crash, empty-safe
-
-
-def test_leave_od_type_no_longer_accepted(client, student_headers):
-    """CHANGE regression test: OD was removed as a leave type — a client
-    that still sends 'od' (stale cache, old mobile build) gets silently
-    normalized to 'leave' rather than erroring, since the type field is
-    otherwise cosmetic."""
-    r = client.post("/api/leave", json={
-        "from_date": "2026-11-01T00:00:00", "to_date": "2026-11-02T00:00:00",
-        "leave_type": "od", "reason": "Conference",
-    }, headers=student_headers)
-    assert r.status_code == 201
-    assert r.json()["leave_type"] == "leave"

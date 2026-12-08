@@ -270,39 +270,6 @@ class SystemSettings(Base):
 # *future* change that adds a column to Student/Session/AttendanceRecord etc.
 # will need the Alembic migration set up alongside this.
 
-class AttendanceFlag(Base):
-    """A possible-proxy signal raised at mark-time for faculty/admin review.
-    Never blocks the student — attendance still gets recorded — this is a
-    review queue, not an auto-reject, since GPS/device signals can have
-    innocent explanations (shared wifi router, a phone lent to a friend)."""
-    __tablename__  = "attendance_flags"
-    __table_args__ = {"schema": DB_SCHEMA}
-    id            = Column(Integer, primary_key=True, index=True)
-    session_id    = Column(Integer, nullable=False, index=True)
-    student_id    = Column(String(50), nullable=True, index=True)
-    reason        = Column(String(300), nullable=False)
-    severity      = Column(String(20), default="warning")  # info | warning | high
-    resolved      = Column(Boolean, default=False)
-    resolved_by   = Column(String(50), nullable=True)
-    created_at    = Column(DateTime, default=datetime.utcnow, index=True)
-
-
-class DeviceCheckin(Base):
-    """One row per QR/GPS/face check-in attempt (success or fail), kept
-    separately from AttendanceRecord so proxy-detection heuristics can look
-    for patterns (same device marking several students, impossible GPS
-    jumps) without touching the attendance table itself."""
-    __tablename__  = "device_checkins"
-    __table_args__ = {"schema": DB_SCHEMA}
-    id            = Column(Integer, primary_key=True, index=True)
-    session_id    = Column(Integer, nullable=False, index=True)
-    student_id    = Column(String(50), nullable=False, index=True)
-    device_id     = Column(String(200), nullable=True, index=True)
-    lat           = Column(String(50), nullable=True)
-    lng           = Column(String(50), nullable=True)
-    created_at    = Column(DateTime, default=datetime.utcnow, index=True)
-
-
 class AttendanceAuditLog(Base):
     """Append-only history of every create/edit/delete on an attendance
     record. Nothing reads this at request time — it exists purely so a
@@ -334,58 +301,6 @@ class LoginAttempt(Base):
     identifier    = Column(String(150), nullable=False, index=True)  # inst_id (lowercased)
     success       = Column(Boolean, default=False)
     created_at    = Column(DateTime, default=datetime.utcnow, index=True)
-
-
-class LeaveRequest(Base):
-    """Leave request — student or faculty. An approved STUDENT request
-    excludes the covered dates from that student's attendance-percentage
-    denominator (see attendance.py's _excused_dates_by_student). An
-    approved FACULTY request is what admin uses to see which of that
-    faculty's timetable slots need a substitute — see
-    SubstituteAssignment below and routers/leave.py's affected-classes
-    endpoint.
-    SCHEMA CHANGE: student_id went from NOT NULL to nullable, and
-    faculty_id was added, to support both requester types with one real
-    foreign key each (rather than one column loosely holding either kind
-    of id with no FK integrity). This needs a real ALTER on the existing
-    table — see the new Alembic migration, not just create_all()."""
-    __tablename__  = "leave_requests"
-    __table_args__ = {"schema": DB_SCHEMA}
-    id            = Column(Integer, primary_key=True, index=True)
-    student_id    = Column(String(50), ForeignKey(_fk("students.inst_id")), nullable=True, index=True)
-    faculty_id    = Column(String(50), ForeignKey(_fk("faculty.inst_id")), nullable=True, index=True)
-    from_date     = Column(DateTime, nullable=False)
-    to_date       = Column(DateTime, nullable=False)
-    leave_type    = Column(String(20), default="leave")  # "leave" only — OD removed
-    reason        = Column(String(500), nullable=False)
-    status        = Column(String(20), default="pending", index=True)  # pending | approved | rejected
-    reviewed_by   = Column(String(50), nullable=True)
-    review_note   = Column(String(300), nullable=True)
-    created_at    = Column(DateTime, default=datetime.utcnow)
-    updated_at    = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-
-
-class SubstituteAssignment(Base):
-    """Records that `substitute_faculty_id` is covering one of
-    `original_faculty_id`'s recurring timetable slots on one specific
-    calendar date, because of an approved LeaveRequest. Purely a
-    bookkeeping/visibility record — it does NOT auto-create a Session.
-    The substitute still starts the class themselves via the existing
-    "Extra Class" flow (same QR/GPS/face machinery, nothing new to
-    learn); this table is what lets their dashboard remind them "you're
-    covering X's DBMS class today at 10am" with the details pre-filled,
-    and lets admin see who's covering what."""
-    __tablename__  = "substitute_assignments"
-    __table_args__ = {"schema": DB_SCHEMA}
-    id                     = Column(Integer, primary_key=True, index=True)
-    leave_request_id       = Column(Integer, ForeignKey(_fk("leave_requests.id"), ondelete="CASCADE"), nullable=False, index=True)
-    timetable_slot_id      = Column(Integer, nullable=False)
-    class_date             = Column(DateTime, nullable=False, index=True)
-    original_faculty_id    = Column(String(50), nullable=False, index=True)
-    substitute_faculty_id  = Column(String(50), nullable=False, index=True)
-    course_id              = Column(String(20), nullable=True)
-    session_id             = Column(Integer, nullable=True)  # filled in once the substitute actually starts the class
-    created_at             = Column(DateTime, default=datetime.utcnow)
 
 
 class PushSubscriptionRecord(Base):
