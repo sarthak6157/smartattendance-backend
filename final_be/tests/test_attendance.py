@@ -143,3 +143,75 @@ def test_defaulters_endpoint_scoped_correctly(client, student_headers, faculty_h
     client.post("/api/sessions/extra", json={"course_id": "CS301", "title": "s2"}, headers=faculty_headers)
     r = client.get("/api/attendance/defaulters?course_id=CS301", headers=faculty_headers)
     assert r.status_code == 200  # no closed sessions yet, so no crash, empty-safe
+
+
+# ── Monthly report: faculty see only their own classes, admin sees all ──────
+def _closed_class_with_one_present(client, faculty_headers, admin_headers, course_id, student_id="STU100"):
+    s = _make_active_session(client, faculty_headers, admin_headers, course_id=course_id)
+    r = client.post("/api/attendance/manual", json={
+        "session_id": s["id"], "student_id": student_id, "status": "present"}, headers=faculty_headers)
+    assert r.status_code == 201, r.text
+    r = client.post(f"/api/sessions/{s['id']}/end", headers=faculty_headers)
+    assert r.status_code == 200, r.text
+    return s
+
+
+def _report_rows(client, headers, **params):
+    import io, datetime
+    from openpyxl import load_workbook
+    now = datetime.datetime.utcnow()
+    r = client.get("/api/attendance/report/monthly",
+                   params={"year": now.year, "month": now.month, **params}, headers=headers)
+    return r, ([row for row in load_workbook(io.BytesIO(r.content)).active.iter_rows(min_row=2, values_only=True)]
+               if r.status_code == 200 else [])
+
+
+def _second_faculty(client, admin_headers):
+    r = client.post("/api/users", json={
+        "full_name": "Dr Other", "inst_id": "FAC200", "email": "fac200@tmu.ac.in",
+        "password": "Pass@1234", "role": "faculty", "branch": "CSE", "status": "active"}, headers=admin_headers)
+    assert r.status_code == 201, r.text
+    r = client.post("/api/auth/login", json={"credential": "FAC200", "password": "Pass@1234", "role": "faculty"})
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+def test_faculty_report_only_covers_own_classes(client, student_headers, faculty_headers, admin_headers):
+    other = _second_faculty(client, admin_headers)
+    _closed_class_with_one_present(client, faculty_headers, admin_headers, "CS301")
+    _closed_class_with_one_present(client, other, admin_headers, "CS302")
+    # each faculty's all-classes report counts only their own session
+    r, rows = _report_rows(client, faculty_headers)
+    assert r.status_code == 200 and [x[5] for x in rows] == [1]
+    r, rows = _report_rows(client, other)
+    assert r.status_code == 200 and [x[5] for x in rows] == [1]
+    # admin sees every class together
+    r, rows = _report_rows(client, admin_headers)
+    assert r.status_code == 200 and [x[5] for x in rows] == [2]
+
+
+def test_faculty_cannot_download_another_facultys_course(client, student_headers, faculty_headers, admin_headers):
+    other = _second_faculty(client, admin_headers)
+    _closed_class_with_one_present(client, faculty_headers, admin_headers, "CS301")
+    _closed_class_with_one_present(client, other, admin_headers, "CS302")
+    r, _ = _report_rows(client, faculty_headers, course_id="CS302")
+    assert r.status_code == 403
+    r, rows = _report_rows(client, faculty_headers, course_id="CS301")
+    assert r.status_code == 200 and [x[5] for x in rows] == [1]
+    # admin may pick any single course
+    r, rows = _report_rows(client, admin_headers, course_id="CS302")
+    assert r.status_code == 200 and [x[5] for x in rows] == [1]
+
+
+def test_report_course_dropdown_is_scoped(client, faculty_headers, admin_headers):
+    other = _second_faculty(client, admin_headers)
+    _make_active_session(client, faculty_headers, admin_headers, course_id="CS301")
+    _make_active_session(client, other, admin_headers, course_id="CS302")
+    mine = client.get("/api/attendance/report/courses", headers=faculty_headers).json()
+    assert [c["code"] for c in mine] == ["CS301"]
+    allc = client.get("/api/attendance/report/courses", headers=admin_headers).json()
+    assert {c["code"] for c in allc} == {"CS301", "CS302"}
+
+
+def test_student_cannot_use_monthly_report(client, student_headers):
+    r = client.get("/api/attendance/report/monthly", params={"year": 2026, "month": 12}, headers=student_headers)
+    assert r.status_code == 403

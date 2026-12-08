@@ -848,13 +848,41 @@ def defaulters(
 
 
 # ── NEW: monthly attendance report (xlsx) ────────────────────────────────
+def _faculty_course_ids(db: DBSession, faculty_id: str) -> set:
+    """Courses a faculty member is allowed to report on: the ones assigned
+    to them in the timetable plus any course they have actually taken a session for."""
+    from models.models import TimetableSlot
+    assigned = {r[0] for r in db.query(TimetableSlot.course_id)
+                .filter(TimetableSlot.faculty_id == faculty_id, TimetableSlot.course_id.isnot(None)).distinct().all()}
+    taught = {r[0] for r in db.query(Session.course_id)
+              .filter(Session.faculty_id == faculty_id, Session.course_id.isnot(None)).distinct().all()}
+    return assigned | taught
+
+
+@router.get("/report/courses")
+def report_courses(
+    current_user = Depends(require_roles(UserRole.faculty, UserRole.admin)),
+    db: DBSession = Depends(get_db),
+):
+    """Courses to offer in the monthly-report dropdown: everything for an
+    admin, only the faculty member's own subjects/classes otherwise."""
+    from models.models import Course
+    q = db.query(Course).order_by(Course.semester, Course.code)
+    if current_user.role == UserRole.faculty:
+        q = q.filter(Course.id.in_(_faculty_course_ids(db, current_user.inst_id) or {""}))
+    return [{"id": c.id, "code": c.code, "name": c.name, "semester": c.semester} for c in q.all()]
+
+
 @router.get("/report/monthly")
 def monthly_report(
     year: int, month: int,
     course_id: Optional[str] = None,
-    _ = Depends(require_roles(UserRole.faculty, UserRole.admin)),
+    current_user = Depends(require_roles(UserRole.faculty, UserRole.admin)),
     db: DBSession = Depends(get_db),
 ):
+    """Admin: any course, or every class when course_id is omitted.
+    Faculty: only their own subjects/classes. course_id must be one of
+    theirs, and with no course_id the report covers all of their own."""
     import io
     from openpyxl import Workbook
     from openpyxl.styles import Font
@@ -866,6 +894,13 @@ def monthly_report(
 
     q = db.query(Session).filter(Session.scheduled_at >= start, Session.scheduled_at < end,
                                   Session.status == SessionStatus.closed)
+    if current_user.role == UserRole.faculty:
+        mine = _faculty_course_ids(db, current_user.inst_id)
+        if course_id and course_id not in mine:
+            raise HTTPException(status_code=403, detail="You can only download reports for your own subjects.")
+        from sqlalchemy import or_
+        q = q.filter(or_(Session.faculty_id == current_user.inst_id,
+                         Session.course_id.in_(mine or {""})))
     if course_id:
         q = q.filter(Session.course_id == course_id)
     sessions = q.order_by(Session.scheduled_at).all()
