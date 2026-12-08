@@ -206,12 +206,33 @@ def test_report_course_dropdown_is_scoped(client, faculty_headers, admin_headers
     other = _second_faculty(client, admin_headers)
     _make_active_session(client, faculty_headers, admin_headers, course_id="CS301")
     _make_active_session(client, other, admin_headers, course_id="CS302")
-    mine = client.get("/api/attendance/report/courses", headers=faculty_headers).json()
+    mine = client.get("/api/attendance/scoped-courses", headers=faculty_headers).json()
     assert [c["code"] for c in mine] == ["CS301"]
-    allc = client.get("/api/attendance/report/courses", headers=admin_headers).json()
+    allc = client.get("/api/attendance/scoped-courses", headers=admin_headers).json()
     assert {c["code"] for c in allc} == {"CS301", "CS302"}
 
 
 def test_student_cannot_use_monthly_report(client, student_headers):
     r = client.get("/api/attendance/report/monthly", params={"year": 2026, "month": 12}, headers=student_headers)
     assert r.status_code == 403
+
+
+# ── Defaulter list: same scoping as the monthly report ─────────────────────
+def test_faculty_defaulters_only_for_own_courses(client, student_headers, faculty_headers, admin_headers):
+    other = _second_faculty(client, admin_headers)
+    _closed_class_with_one_present(client, faculty_headers, admin_headers, "CS301")
+    _closed_class_with_one_present(client, other, admin_headers, "CS302")
+    assert client.get("/api/attendance/defaulters", params={"course_id": "CS302"},
+                      headers=faculty_headers).status_code == 403
+    assert client.get("/api/attendance/defaulters", params={"course_id": "CS301"},
+                      headers=faculty_headers).status_code == 200
+    # admin can look at any course
+    assert client.get("/api/attendance/defaulters", params={"course_id": "CS302"},
+                      headers=admin_headers).status_code == 200
+    assert client.get("/api/attendance/defaulters", params={"course_id": "CS301"},
+                      headers=student_headers).status_code == 403
+
+
+def test_mentor_interaction_claim_endpoint_removed(client, faculty_headers):
+    r = client.post("/api/timetable/claim-mentor-slot", json={}, headers=faculty_headers)
+    assert r.status_code in (404, 405)

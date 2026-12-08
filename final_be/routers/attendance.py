@@ -803,13 +803,16 @@ def audit_log(
 def defaulters(
     course_id: str,
     threshold: float = Query(75.0, ge=0, le=100),
-    _ = Depends(require_roles(UserRole.faculty, UserRole.admin)),
+    current_user = Depends(require_roles(UserRole.faculty, UserRole.admin)),
     db: DBSession = Depends(get_db),
 ):
+    """Admin: any course. Faculty: only their own subjects/classes."""
     from models.models import Course
     course = db.query(Course).filter(Course.id == course_id).first()
     if not course:
         raise HTTPException(status_code=404, detail="Course not found.")
+    if current_user.role == UserRole.faculty and course_id not in _faculty_course_ids(db, current_user.inst_id):
+        raise HTTPException(status_code=403, detail="You can only view defaulters for your own subjects.")
 
     sessions = db.query(Session).filter(Session.course_id == course_id, Session.status == SessionStatus.closed).all()
     if not sessions:
@@ -859,12 +862,12 @@ def _faculty_course_ids(db: DBSession, faculty_id: str) -> set:
     return assigned | taught
 
 
-@router.get("/report/courses")
-def report_courses(
+@router.get("/scoped-courses")
+def scoped_courses(
     current_user = Depends(require_roles(UserRole.faculty, UserRole.admin)),
     db: DBSession = Depends(get_db),
 ):
-    """Courses to offer in the monthly-report dropdown: everything for an
+    """Courses to offer in the report and defaulter dropdowns: everything for an
     admin, only the faculty member's own subjects/classes otherwise."""
     from models.models import Course
     q = db.query(Course).order_by(Course.semester, Course.code)
